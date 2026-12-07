@@ -14,31 +14,37 @@ button.g{background:#2d6a55;color:#fff}.box{background:#0e5a42;border-radius:14p
 <div id="app"></div>
 <script>
 // ====== ใส่ค่าจาก Supabase: Project Settings > API ======
-const SUPABASE_URL='https://burmjtelaxekasnaxgzf.supabase.co';
-const SUPABASE_KEY='sb_publishable_Kv2JdckWy2D7DFif-TwvPQ_QyUqlQLb';
+const SUPABASE_URL='https://YOUR-PROJECT.supabase.co';
+const SUPABASE_KEY='YOUR-ANON-PUBLIC-KEY';
 // =========================================================
 const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
-const me={id:Math.random().toString(36).slice(2,8),name:''};
-let ch,isHost=false,S={phase:'lobby',players:{}},hand=[],deck=[],hands={};
+const me={id:sessionStorage.pid||(sessionStorage.pid=Math.random().toString(36).slice(2,8)),name:''};
+let ch,isHost=false,room,saveT,tk,S={phase:'lobby',players:{}},hand=[],deck=[],hands={};
 const RK='23456789TJQKA',SU='♠♥♦♣',HN=['ไพ่สูง','หนึ่งคู่','สองคู่','สามใบ','สเตรท','ฟลัช','ฟูลเฮาส์','โฟร์การ์ด','สเตรทฟลัช'];
 const cd=c=>`<span class="c ${(c/13|0)==1||(c/13|0)==2?'r':''}">${RK[c%13].replace('T','10')}${SU[c/13|0]}</span>`;
 const back=n=>'<span class="c b">?</span>'.repeat(n);
-const pub=()=>ch.send({type:'broadcast',event:'state',payload:S});
+const pub=()=>{ch.send({type:'broadcast',event:'state',payload:S});
+  if(isHost){clearTimeout(saveT);saveT=setTimeout(()=>sb.from('rooms').upsert({id:room,state:{S,deck,hands}}).then(()=>{}),300)}};
 const priv=(to,cards)=>ch.send({type:'broadcast',event:'hand',payload:{to,cards}});
 const send=(t,x={})=>ch.send({type:'broadcast',event:'act',payload:{t,uid:me.id,...x}});
-
-function join(host){
+const resend=()=>{for(const k in hands)priv(k,hands[k])};
+async function join(host){
   me.name=document.getElementById('name').value.trim();
-  const room=document.getElementById('room').value.trim().toUpperCase();
+  room=document.getElementById('room').value.trim().toUpperCase();
   if(!me.name||!room)return alert('ใส่ชื่อและรหัสห้องก่อนนะ');
   isHost=host;
-  if(host)S={phase:'lobby',players:{},host:me.id,room};
+  if(host){
+    S={phase:'lobby',players:{},host:me.id,room};
+    const{data}=await sb.from('rooms').select('state').eq('id',room).maybeSingle();
+    if(data){S=data.state.S;deck=data.state.deck;hands=data.state.hands;S.host=me.id}
+  }
   ch=sb.channel('r_'+room,{config:{broadcast:{self:true},presence:{key:me.id}}});
   ch.on('broadcast',{event:'state'},({payload})=>{S=payload;render()})
     .on('broadcast',{event:'hand'},({payload})=>{if(payload.to==me.id){hand=payload.cards;render()}})
     .on('broadcast',{event:'act'},({payload})=>{if(isHost){act(payload);pub()}})
-    .on('presence',{event:'sync'},()=>{if(isHost)sync()})
-    .subscribe(async s=>{if(s=='SUBSCRIBED')await ch.track({name:me.name})});
+    .on('presence',{event:'sync'},()=>{if(isHost)sync();else watch()})
+    .subscribe(async s=>{if(s=='SUBSCRIBED'){await ch.track({name:me.name});
+      if(host)resend();else send('hello')}});
 }
 function sync(){
   const st=ch.presenceState();
@@ -46,15 +52,27 @@ function sync(){
   for(const k in S.players)if(!st[k])S.players[k].on=false;
   pub();
 }
+// เจ้ามือหลุด → คนที่เหลือ (รหัสน้อยสุด) รับช่วงต่ออัตโนมัติ
+function watch(){
+  const st=ch.presenceState();clearTimeout(tk);
+  if(!S.host||st[S.host]||!st[me.id])return;
+  if(Object.keys(st).sort()[0]==me.id)tk=setTimeout(takeover,3000);
+}
+async function takeover(){
+  if(ch.presenceState()[S.host])return;
+  const{data}=await sb.from('rooms').select('state').eq('id',room).maybeSingle();
+  if(data){S=data.state.S;deck=data.state.deck;hands=data.state.hands}
+  isHost=true;S.host=me.id;resend();sync();
+}
 function deal(k,n){hands[k]=(hands[k]||[]).concat(deck.splice(0,n));S.players[k].n=hands[k].length;priv(k,hands[k])}
 function start(g){
   deck=[...Array(52).keys()].sort(()=>Math.random()-.5);hands={};
-  S.game=g;S.board=[];S.pot=0;
+  S.game=g;S.board=[];S.pot=0;S.bank=S.host;S.cur=0;S.turn=null;
   const ids=Object.keys(S.players).filter(k=>S.players[k].on);S.ids=ids;
-  ids.forEach(k=>Object.assign(S.players[k],{in:true,bet:0,n:0,show:null,res:'',st:'',pk:false}));
+  ids.forEach(k=>Object.assign(S.players[k],{in:true,bet:0,n:0,show:null,res:'',st:'',pk:false,cb:0,tc:0,ai:false}));
   hand=[];ids.forEach(k=>priv(k,[]));
   if(g=='pok')S.phase='bet';
-  else{S.phase='pre';ids.forEach(k=>{S.players[k].chips-=10;S.pot+=10;deal(k,2)})}
+  else{S.phase='pre';ids.forEach(k=>{bet(k,10);deal(k,2)});newRound()}
 }
 // ---------- ป๊อกเด้ง ----------
 function pk(h){
@@ -72,17 +90,17 @@ function pk(h){
   return{pts,m,pok,rank:pok?100+pts:pts};
 }
 function pokDeal(){
-  const ids=[S.host,...Object.keys(S.players).filter(k=>k!=S.host&&S.players[k].on&&S.players[k].bet>0)];
+  const ids=[S.bank,...Object.keys(S.players).filter(k=>k!=S.bank&&S.players[k].on&&S.players[k].bet>0)];
   S.ids=ids;
   ids.forEach(k=>{deal(k,2);const e=pk(hands[k]);S.players[k].pk=e.pok;S.players[k].st=e.pok?'done':''});
   S.phase='draw';
-  if(S.players[S.host].pk)pokReveal();
+  if(S.players[S.bank].pk)pokReveal();
 }
 function pokReveal(){
-  const B=pk(hands[S.host]),bp=S.players[S.host];
+  const B=pk(hands[S.bank]),bp=S.players[S.bank];
   S.ids.forEach(k=>{
     const p=S.players[k];p.show=hands[k];
-    if(k==S.host){return}
+    if(k==S.bank){return}
     const e=pk(hands[k]);let d=0;
     if(e.rank>B.rank)d=p.bet*e.m;else if(e.rank<B.rank)d=-p.bet*B.m;
     p.chips+=d;bp.chips-=d;
@@ -103,39 +121,63 @@ function e5(h){
 }
 const cmp=(a,b)=>{for(let i=0;i<6;i++){const d=(a[i]||0)-(b[i]||0);if(d)return d}return 0};
 function best(h){let b=null;for(let i=0;i<h.length;i++)for(let j=i+1;j<h.length;j++){const e=e5(h.filter((_,q)=>q!=i&&q!=j));if(!b||cmp(e,b)>0)b=e}return b}
-function holdemAdv(){
-  const L=S.ids.filter(k=>S.players[k].in);
-  if(L.length==1){const p=S.players[L[0]];p.chips+=S.pot;p.res='ชนะ +'+S.pot+' (ทุกคนหมอบ)';S.phase='end';return}
+function bet(k,a){const p=S.players[k];a=Math.max(0,Math.min(a,p.chips));p.chips-=a;p.cb+=a;p.tc+=a;S.pot+=a;p.ai=p.chips<=0}
+function put(k,to){const p=S.players[k];bet(k,to-p.cb);p.st='a';if(p.cb>S.cur)S.cur=p.cb}
+function nextTurn(from){
+  const n=S.ids.length;S.turn=null;
+  for(let i=1;i<=n;i++){const k=S.ids[(from+i)%n],p=S.players[k];
+    if(p.in&&!p.ai&&(!p.st||p.cb<S.cur)){S.turn=k;return}}
+}
+function newRound(){
+  S.cur=0;S.ids.forEach(k=>{S.players[k].cb=0;S.players[k].st=''});
+  if(S.ids.filter(k=>S.players[k].in&&!S.players[k].ai).length<2){S.turn=null;advance();return}
+  nextTurn(-1);
+}
+function after(k){
+  const L=S.ids.filter(x=>S.players[x].in);
+  if(L.length==1)return finish(L);
+  nextTurn(S.ids.indexOf(k));
+  if(!S.turn)advance();
+}
+function advance(){
   const nx={pre:'flop',flop:'turn',turn:'river'}[S.phase];
-  if(!nx){
-    const sc={};L.forEach(k=>sc[k]=best(hands[k].concat(S.board)));
-    const top=L.reduce((a,k)=>cmp(sc[k],a)>0?sc[k]:a,sc[L[0]]),W=L.filter(k=>cmp(sc[k],top)==0),share=Math.floor(S.pot/W.length);
-    L.forEach(k=>{const p=S.players[k];p.show=hands[k];p.res=HN[sc[k][0]]+(W.includes(k)?' → ชนะ +'+share:'')});
-    W.forEach(k=>S.players[k].chips+=share);S.phase='end';return;
-  }
-  S.board=S.board.concat(deck.splice(0,S.phase=='pre'?3:1));S.phase=nx;
-  L.forEach(k=>S.players[k].st='');
+  if(!nx)return finish(S.ids.filter(x=>S.players[x].in));
+  S.board=S.board.concat(deck.splice(0,S.phase=='pre'?3:1));S.phase=nx;newRound();
+}
+function finish(L){
+  S.phase='end';S.turn=null;
+  if(L.length==1){const p=S.players[L[0]];p.chips+=S.pot;p.res='ชนะ +'+S.pot+' (ทุกคนหมอบ)';return}
+  const sc={},won={};
+  L.forEach(k=>{sc[k]=best(hands[k].concat(S.board));S.players[k].show=hands[k];S.players[k].res=HN[sc[k][0]]});
+  const lv=[...new Set(L.map(k=>S.players[k].tc))].sort((a,b)=>a-b);let prev=0;
+  lv.forEach(l=>{ // แบ่งพอตหลัก/พอตข้างตามยอดที่ลงจริง
+    let pot=0;S.ids.forEach(k=>{const t=S.players[k].tc;pot+=Math.min(t,l)-Math.min(t,prev)});
+    const el=L.filter(k=>S.players[k].tc>=l);
+    let top=el[0];el.forEach(k=>{if(cmp(sc[k],sc[top])>0)top=k});
+    const W=el.filter(k=>cmp(sc[k],sc[top])==0),sh=Math.floor(pot/W.length);
+    W.forEach(k=>{S.players[k].chips+=sh;won[k]=(won[k]||0)+sh});prev=l});
+  L.forEach(k=>{if(won[k])S.players[k].res+=' → ชนะ +'+won[k]});
 }
 // ---------- รับคำสั่งจากผู้เล่น (เฉพาะเจ้าของห้อง) ----------
 function act(m){
   const p=S.players[m.uid];if(!p)return;
+  if(m.t=='hello'){if(hands[m.uid])priv(m.uid,hands[m.uid]);return}
   if(m.t=='start'&&m.uid==S.host)return start(m.g);
   if(S.game=='pok'){
-    if(m.t=='bet'&&S.phase=='bet'&&m.uid!=S.host){p.bet=m.amt;p.st='bet'}
+    if(m.t=='bet'&&S.phase=='bet'&&m.uid!=S.bank){p.bet=m.amt;p.st='bet'}
     else if(m.t=='deal'&&S.phase=='bet'&&m.uid==S.host)pokDeal();
     else if(S.phase=='draw'&&S.ids.includes(m.uid)){
       if(m.t=='draw'&&p.st!='done'&&hands[m.uid].length==2){deal(m.uid,1);p.st='done'}
       else if(m.t=='stay')p.st='done';
       else if(m.t=='reveal'&&m.uid==S.host)pokReveal();
     }
-  }else if(S.game=='holdem'&&['pre','flop','turn','river'].includes(S.phase)&&p.in&&!p.st){
-    if(m.t=='stay'){const pay=Math.min(20,Math.max(p.chips,0));p.chips-=pay;S.pot+=pay}
+  }else if(S.game=='holdem'&&S.turn==m.uid){
     if(m.t=='fold')p.in=false;
-    if(m.t=='stay'||m.t=='fold'){
-      p.st=m.t;
-      const L=S.ids.filter(k=>S.players[k].in);
-      if(L.length<2||L.every(k=>S.players[k].st))holdemAdv();
-    }
+    else if(m.t=='call')put(m.uid,S.cur);
+    else if(m.t=='raise')put(m.uid,Math.max(+m.to||0,S.cur+20));
+    else if(m.t=='allin')put(m.uid,p.cb+p.chips);
+    else return;
+    after(m.uid);
   }
 }
 // ---------- หน้าจอ ----------
@@ -146,7 +188,7 @@ function render(){
     <input id="name" placeholder="ชื่อของคุณ" maxlength="12"><input id="room" placeholder="รหัสห้อง เช่น ABC" maxlength="8"><br>
     <button onclick="join(true)">สร้างห้อง (เป็นเจ้ามือ)</button>
     <button class="g" onclick="join(false)">เข้าห้อง</button>
-    <p class="s">คนสร้างห้องต้องเปิดหน้าเว็บค้างไว้ตลอดเกม เพื่อนแค่พิมพ์ชื่อกับรหัสห้องเดียวกัน</p></div>`;return;
+    <p class="s">ถ้าเจ้ามือหลุด คนที่เหลือจะรับช่วงคุมเกมต่ออัตโนมัติ (ภายใน ~3 วินาที) · เจ้ามือเดิมกลับมาให้กด "เข้าห้อง"</p></div>`;return;
   }
   const P=S.players,my=P[me.id],ph=S.phase,inRound=S.ids&&S.ids.includes(me.id);
   let h=`<h3>ห้อง ${S.room||''} · ${S.game=='pok'?'ป๊อกเด้ง':S.game=='holdem'?'โป๊กเกอร์':'รอเริ่มเกม'}</h3>`;
@@ -155,9 +197,9 @@ function render(){
   for(const k in P){
     const p=P[k],inr=S.ids&&S.ids.includes(k);
     h+=`<div class="${k==me.id?'me':''}" style="padding:6px;border-radius:8px">
-    <b>${p.name}${k==S.host?' 👑':''}</b> 💰${p.chips} ${p.on?'':'<span class="s">(ออฟไลน์)</span>'}
+    <b>${p.name}${k==S.host?' 👑':''}${k==S.bank&&S.game=='pok'?' 🏦':''}</b> 💰${p.chips} ${p.on?'':'<span class="s">(ออฟไลน์)</span>'}
     ${S.game=='pok'&&k!=S.host&&p.bet?` เดิมพัน ${p.bet}`:''}
-    ${S.game=='holdem'&&inr&&!p.in?' <span class="s">หมอบ</span>':''}
+    ${S.game=='holdem'&&inr?(!p.in?' <span class="s">หมอบ</span>':(p.ai?' 🔥ออลอิน':'')+(S.turn==k?' ⏳':'')+(p.cb?` ลง ${p.cb}`:'')):''}
     ${inr&&p.st&&ph!='end'&&p.st!='bet'?'<span class="s"> ✓</span>':''}<br>
     ${inr?(p.show?p.show.map(cd).join(''):k==me.id?hand.map(cd).join(''):back(p.n||0)):''}
     ${p.res?`<div class="s">${p.res}</div>`:''}</div>`;
@@ -174,8 +216,12 @@ function render(){
       if(isHost)h+=`<button onclick="send('reveal')">เปิดไพ่</button>`;
     }
   }
-  if(S.game=='holdem'&&['pre','flop','turn','river'].includes(ph)&&inRound&&my.in&&!my.st)
-    h+=`<button onclick="send('stay')">ตาม (20)</button><button class="g" onclick="send('fold')">หมอบ</button>`;
+  if(S.game=='holdem'&&S.turn==me.id&&my){
+    const need=Math.max(0,S.cur-my.cb),cl=Math.min(need,my.chips);
+    h+=`<div>ถึงตาคุณ · เดิมพันสูงสุดตอนนี้ ${S.cur}</div><button class="g" onclick="send('fold')">หมอบ</button><button onclick="send('call')">${need?'ตาม '+cl:'เช็ค'}</button>`;
+    [20,50,100].forEach(x=>{if(S.cur+x-my.cb<my.chips)h+=`<button onclick="send('raise',{to:${S.cur+x}})">เรสเป็น ${S.cur+x}</button>`});
+    if(my.chips>need)h+=`<button style="background:#e5484d;color:#fff" onclick="send('allin')">ออลอิน ${my.chips}</button>`;
+  }else if(S.game=='holdem'&&S.turn&&ph!='end')h+=`<span class="s">รอ ${P[S.turn].name} ตัดสินใจ…</span>`;
   h+='</div>';A.innerHTML=h;
 }
 render();
