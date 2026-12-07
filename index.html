@@ -14,9 +14,9 @@ button.g{background:#2d6a55;color:#fff}.box{background:#0e5a42;border-radius:14p
 <div id="app"></div>
 <script>
 // ====== ใส่ค่าจาก Supabase: Project Settings > API ======
-const SUPABASE_URL='https://YOUR-PROJECT.supabase.co';
-const SUPABASE_KEY='YOUR-ANON-PUBLIC-KEY';
-// =========================================================
+const SUPABASE_URL='https://burmjtelaxekasnaxgzf.supabase.co';
+const SUPABASE_KEY='sb_publishable_Kv2JdckWy2D7DFif-TwvPQ_QyUqlQLb';
+// =====================================================
 const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
 const me={id:sessionStorage.pid||(sessionStorage.pid=Math.random().toString(36).slice(2,8)),name:''};
 let ch,isHost=false,room,saveT,tk,S={phase:'lobby',players:{}},hand=[],deck=[],hands={};
