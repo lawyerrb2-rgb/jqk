@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>โต๊ะไพ่เพื่อน</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Noto Sans Thai',sans-serif;background:#0b3d2e;color:#f3f3e8;padding:12px;max-width:760px;margin:auto}
+input,button{font:inherit;padding:10px 14px;border-radius:10px;border:0;margin:3px}
+input{background:#fff;color:#111;width:170px}button{background:#f5c542;color:#222;font-weight:600;cursor:pointer}
+button.g{background:#2d6a55;color:#fff}.box{background:#0e5a42;border-radius:14px;padding:12px;margin:10px 0}
+.c{display:inline-block;background:#fff;color:#111;border-radius:6px;padding:6px 8px;margin:2px;font-weight:700;min-width:38px;text-align:center}
+.c.r{color:#d11}.c.b{background:#345;color:#fff}.me{outline:2px solid #f5c542}.s{opacity:.7;font-size:.9em}
+</style></head><body>
+<div id="app"></div>
+<script>
+// ====== ใส่ค่าจาก Supabase: Project Settings > API ======
+const SUPABASE_URL='https://burmjtelaxekasnaxgzf.supabase.co';
+const SUPABASE_KEY='sb_publishable_Kv2JdckWy2D7DFif-TwvPQ_QyUqlQLb';
+// =========================================================
+const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+const me={id:Math.random().toString(36).slice(2,8),name:''};
+let ch,isHost=false,S={phase:'lobby',players:{}},hand=[],deck=[],hands={};
+const RK='23456789TJQKA',SU='♠♥♦♣',HN=['ไพ่สูง','หนึ่งคู่','สองคู่','สามใบ','สเตรท','ฟลัช','ฟูลเฮาส์','โฟร์การ์ด','สเตรทฟลัช'];
+const cd=c=>`<span class="c ${(c/13|0)==1||(c/13|0)==2?'r':''}">${RK[c%13].replace('T','10')}${SU[c/13|0]}</span>`;
+const back=n=>'<span class="c b">?</span>'.repeat(n);
+const pub=()=>ch.send({type:'broadcast',event:'state',payload:S});
+const priv=(to,cards)=>ch.send({type:'broadcast',event:'hand',payload:{to,cards}});
+const send=(t,x={})=>ch.send({type:'broadcast',event:'act',payload:{t,uid:me.id,...x}});
+
+function join(host){
+  me.name=document.getElementById('name').value.trim();
+  const room=document.getElementById('room').value.trim().toUpperCase();
+  if(!me.name||!room)return alert('ใส่ชื่อและรหัสห้องก่อนนะ');
+  isHost=host;
+  if(host)S={phase:'lobby',players:{},host:me.id,room};
+  ch=sb.channel('r_'+room,{config:{broadcast:{self:true},presence:{key:me.id}}});
+  ch.on('broadcast',{event:'state'},({payload})=>{S=payload;render()})
+    .on('broadcast',{event:'hand'},({payload})=>{if(payload.to==me.id){hand=payload.cards;render()}})
+    .on('broadcast',{event:'act'},({payload})=>{if(isHost){act(payload);pub()}})
+    .on('presence',{event:'sync'},()=>{if(isHost)sync()})
+    .subscribe(async s=>{if(s=='SUBSCRIBED')await ch.track({name:me.name})});
+}
+function sync(){
+  const st=ch.presenceState();
+  for(const k in st){if(!S.players[k])S.players[k]={name:st[k][0].name,chips:1000};S.players[k].on=true}
+  for(const k in S.players)if(!st[k])S.players[k].on=false;
+  pub();
+}
+function deal(k,n){hands[k]=(hands[k]||[]).concat(deck.splice(0,n));S.players[k].n=hands[k].length;priv(k,hands[k])}
+function start(g){
+  deck=[...Array(52).keys()].sort(()=>Math.random()-.5);hands={};
+  S.game=g;S.board=[];S.pot=0;
+  const ids=Object.keys(S.players).filter(k=>S.players[k].on);S.ids=ids;
+  ids.forEach(k=>Object.assign(S.players[k],{in:true,bet:0,n:0,show:null,res:'',st:'',pk:false}));
+  hand=[];ids.forEach(k=>priv(k,[]));
+  if(g=='pok')S.phase='bet';
+  else{S.phase='pre';ids.forEach(k=>{S.players[k].chips-=10;S.pot+=10;deal(k,2)})}
+}
+// ---------- ป๊อกเด้ง ----------
+function pk(h){
+  const r=h.map(c=>c%13),s=h.map(c=>c/13|0),n=h.length;
+  const pts=h.reduce((a,c)=>a+(c%13<8?c%13+2:c%13==12?1:0),0)%10;
+  const fl=s.every(x=>x==s[0]);let m=1;
+  if(n==2&&(fl||r[0]==r[1]))m=2;
+  if(n==3){
+    const so=[...r].sort((a,b)=>a-b),trip=r.every(x=>x==r[0]);
+    const str=(new Set(so).size==3&&so[2]-so[0]==2)||so.join()=='0,1,12';
+    const face=r.every(x=>x>=9&&x<=11);
+    m=trip?5:(str&&fl)?5:fl?3:str?3:face?3:1;
+  }
+  const pok=n==2&&pts>=8;
+  return{pts,m,pok,rank:pok?100+pts:pts};
+}
+function pokDeal(){
+  const ids=[S.host,...Object.keys(S.players).filter(k=>k!=S.host&&S.players[k].on&&S.players[k].bet>0)];
+  S.ids=ids;
+  ids.forEach(k=>{deal(k,2);const e=pk(hands[k]);S.players[k].pk=e.pok;S.players[k].st=e.pok?'done':''});
+  S.phase='draw';
+  if(S.players[S.host].pk)pokReveal();
+}
+function pokReveal(){
+  const B=pk(hands[S.host]),bp=S.players[S.host];
+  S.ids.forEach(k=>{
+    const p=S.players[k];p.show=hands[k];
+    if(k==S.host){return}
+    const e=pk(hands[k]);let d=0;
+    if(e.rank>B.rank)d=p.bet*e.m;else if(e.rank<B.rank)d=-p.bet*B.m;
+    p.chips+=d;bp.chips-=d;
+    p.res=`${e.pts} แต้ม${e.pok?' ป๊อก':''}${e.m>1?' x'+e.m:''} → ${d>0?'ชนะ +'+d:d<0?'แพ้ '+d:'เสมอ'}`;
+  });
+  bp.res=`เจ้ามือ ${B.pts} แต้ม${B.pok?' ป๊อก':''}${B.m>1?' x'+B.m:''}`;
+  S.phase='end';
+}
+// ---------- โป๊กเกอร์ (Texas Hold'em แบบเดิมพันคงที่) ----------
+function e5(h){
+  const r=h.map(c=>c%13).sort((a,b)=>b-a),f=h.every(c=>(c/13|0)==(h[0]/13|0)),cnt={};
+  r.forEach(x=>cnt[x]=(cnt[x]||0)+1);
+  const g=Object.entries(cnt).map(([k,v])=>[v,+k]).sort((a,b)=>b[0]-a[0]||b[1]-a[1]),k=g.map(x=>x[1]);
+  let st=0;if(g.length==5){if(r[0]-r[4]==4)st=r[0];else if(r.join()=='12,3,2,1,0')st=3}
+  if(st&&f)return[8,st];if(g[0][0]==4)return[7,...k];if(g[0][0]==3&&g[1][0]==2)return[6,...k];
+  if(f)return[5,...r];if(st)return[4,st];if(g[0][0]==3)return[3,...k];
+  if(g[0][0]==2&&g[1][0]==2)return[2,...k];if(g[0][0]==2)return[1,...k];return[0,...r];
+}
+const cmp=(a,b)=>{for(let i=0;i<6;i++){const d=(a[i]||0)-(b[i]||0);if(d)return d}return 0};
+function best(h){let b=null;for(let i=0;i<h.length;i++)for(let j=i+1;j<h.length;j++){const e=e5(h.filter((_,q)=>q!=i&&q!=j));if(!b||cmp(e,b)>0)b=e}return b}
+function holdemAdv(){
+  const L=S.ids.filter(k=>S.players[k].in);
+  if(L.length==1){const p=S.players[L[0]];p.chips+=S.pot;p.res='ชนะ +'+S.pot+' (ทุกคนหมอบ)';S.phase='end';return}
+  const nx={pre:'flop',flop:'turn',turn:'river'}[S.phase];
+  if(!nx){
+    const sc={};L.forEach(k=>sc[k]=best(hands[k].concat(S.board)));
+    const top=L.reduce((a,k)=>cmp(sc[k],a)>0?sc[k]:a,sc[L[0]]),W=L.filter(k=>cmp(sc[k],top)==0),share=Math.floor(S.pot/W.length);
+    L.forEach(k=>{const p=S.players[k];p.show=hands[k];p.res=HN[sc[k][0]]+(W.includes(k)?' → ชนะ +'+share:'')});
+    W.forEach(k=>S.players[k].chips+=share);S.phase='end';return;
+  }
+  S.board=S.board.concat(deck.splice(0,S.phase=='pre'?3:1));S.phase=nx;
+  L.forEach(k=>S.players[k].st='');
+}
+// ---------- รับคำสั่งจากผู้เล่น (เฉพาะเจ้าของห้อง) ----------
+function act(m){
+  const p=S.players[m.uid];if(!p)return;
+  if(m.t=='start'&&m.uid==S.host)return start(m.g);
+  if(S.game=='pok'){
+    if(m.t=='bet'&&S.phase=='bet'&&m.uid!=S.host){p.bet=m.amt;p.st='bet'}
+    else if(m.t=='deal'&&S.phase=='bet'&&m.uid==S.host)pokDeal();
+    else if(S.phase=='draw'&&S.ids.includes(m.uid)){
+      if(m.t=='draw'&&p.st!='done'&&hands[m.uid].length==2){deal(m.uid,1);p.st='done'}
+      else if(m.t=='stay')p.st='done';
+      else if(m.t=='reveal'&&m.uid==S.host)pokReveal();
+    }
+  }else if(S.game=='holdem'&&['pre','flop','turn','river'].includes(S.phase)&&p.in&&!p.st){
+    if(m.t=='stay'){const pay=Math.min(20,Math.max(p.chips,0));p.chips-=pay;S.pot+=pay}
+    if(m.t=='fold')p.in=false;
+    if(m.t=='stay'||m.t=='fold'){
+      p.st=m.t;
+      const L=S.ids.filter(k=>S.players[k].in);
+      if(L.length<2||L.every(k=>S.players[k].st))holdemAdv();
+    }
+  }
+}
+// ---------- หน้าจอ ----------
+function render(){
+  const A=document.getElementById('app');
+  if(!ch){
+    A.innerHTML=`<h2>🃏 โต๊ะไพ่เพื่อน</h2><div class="box">
+    <input id="name" placeholder="ชื่อของคุณ" maxlength="12"><input id="room" placeholder="รหัสห้อง เช่น ABC" maxlength="8"><br>
+    <button onclick="join(true)">สร้างห้อง (เป็นเจ้ามือ)</button>
+    <button class="g" onclick="join(false)">เข้าห้อง</button>
+    <p class="s">คนสร้างห้องต้องเปิดหน้าเว็บค้างไว้ตลอดเกม เพื่อนแค่พิมพ์ชื่อกับรหัสห้องเดียวกัน</p></div>`;return;
+  }
+  const P=S.players,my=P[me.id],ph=S.phase,inRound=S.ids&&S.ids.includes(me.id);
+  let h=`<h3>ห้อง ${S.room||''} · ${S.game=='pok'?'ป๊อกเด้ง':S.game=='holdem'?'โป๊กเกอร์':'รอเริ่มเกม'}</h3>`;
+  if(S.game=='holdem')h+=`<div class="box">กองกลาง: <b>${S.pot}</b><br>${(S.board||[]).map(cd).join('')||'<span class="s">ยังไม่มีไพ่กลาง</span>'}</div>`;
+  h+='<div class="box">';
+  for(const k in P){
+    const p=P[k],inr=S.ids&&S.ids.includes(k);
+    h+=`<div class="${k==me.id?'me':''}" style="padding:6px;border-radius:8px">
+    <b>${p.name}${k==S.host?' 👑':''}</b> 💰${p.chips} ${p.on?'':'<span class="s">(ออฟไลน์)</span>'}
+    ${S.game=='pok'&&k!=S.host&&p.bet?` เดิมพัน ${p.bet}`:''}
+    ${S.game=='holdem'&&inr&&!p.in?' <span class="s">หมอบ</span>':''}
+    ${inr&&p.st&&ph!='end'&&p.st!='bet'?'<span class="s"> ✓</span>':''}<br>
+    ${inr?(p.show?p.show.map(cd).join(''):k==me.id?hand.map(cd).join(''):back(p.n||0)):''}
+    ${p.res?`<div class="s">${p.res}</div>`:''}</div>`;
+  }
+  h+='</div><div class="box">';
+  if(isHost&&(ph=='lobby'||ph=='end'))h+=`<button onclick="send('start',{g:'pok'})">เริ่มป๊อกเด้ง</button><button onclick="send('start',{g:'holdem'})">เริ่มโป๊กเกอร์</button>`;
+  if(S.game=='pok'){
+    if(ph=='bet'){
+      if(isHost)h+=`<button onclick="send('deal')">แจกไพ่</button> <span class="s">(รอเพื่อนลงเดิมพันก่อน)</span>`;
+      else h+=[10,50,100].map(a=>`<button class="${my&&my.bet==a?'':'g'}" onclick="send('bet',{amt:${a}})">เดิมพัน ${a}</button>`).join('');
+    }
+    if(ph=='draw'&&inRound){
+      if(my.st!='done')h+=`<button onclick="send('draw')">จั่วใบที่ 3</button><button class="g" onclick="send('stay')">พอ</button>`;
+      if(isHost)h+=`<button onclick="send('reveal')">เปิดไพ่</button>`;
+    }
+  }
+  if(S.game=='holdem'&&['pre','flop','turn','river'].includes(ph)&&inRound&&my.in&&!my.st)
+    h+=`<button onclick="send('stay')">ตาม (20)</button><button class="g" onclick="send('fold')">หมอบ</button>`;
+  h+='</div>';A.innerHTML=h;
+}
+render();
+</script></body></html>
