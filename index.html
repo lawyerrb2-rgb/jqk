@@ -17,6 +17,7 @@ window.onerror=(m)=>alert('Error: '+m);
 // ====== ใส่ค่าจาก Supabase: Project Settings > API ======
 const SUPABASE_URL='https://burmjtelaxekasnaxgzf.supabase.co';
 const SUPABASE_KEY='sb_publishable_Kv2JdckWy2D7DFif-TwvPQ_QyUqlQLb';
+
 // =========================================================
 const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
 const me={id:sessionStorage.pid||(sessionStorage.pid=Math.random().toString(36).slice(2,8)),name:''};
@@ -73,6 +74,7 @@ function deal(k,n){hands[k]=(hands[k]||[]).concat(deck.splice(0,n));S.players[k]
 function start(g){
   deck=[...Array(52).keys()].sort(()=>Math.random()-.5);hands={};burned=null;
   S.game=g;S.board=[];S.pot=0;S.bank=S.host;S.cur=0;S.turn=null;S.req=S.req||{};S.minBet=S.minBet||10;
+  Object.keys(S.players).forEach(k=>{if(S.players[k].tmp)delete S.players[k]});
   let ids=Object.keys(S.players).filter(k=>S.players[k].on);
   if(g=='holdem'){
     ids=ids.filter(k=>!S.players[k].o&&S.players[k].chips>0);
@@ -216,9 +218,13 @@ function act(m){
       }
       else if(HO&&m.t=='fight2'&&hands[S.bank].length==2)fight2();
       else if(HO&&m.t=='reveal')pokReveal();
-      else if(m.t=='peek'&&S.sell>0&&burned!=null&&!peeked[m.uid]){
-        peeked[m.uid]=1;p.chips-=S.sell;S.players[S.bank].chips+=S.sell;
-        ch.send({type:'broadcast',event:'hand',payload:{to:m.uid,k:'burn',cards:[burned]}});
+      else if(m.t=='peek'&&S.sell>0&&burned!=null&&m.uid!=S.bank){
+        S.lc=(S.lc||0)+1;const id=m.uid+'~'+S.lc;
+        const q=S.players[id]={name:p.name+' ขาไพ่ฉ่าง',o:m.uid,bet:S.sell,on:true,chips:0,in:true,tmp:true,set:false,st:'',res:'',show:null};
+        hands[id]=[burned];burned=null;S.bn=false;
+        S.ids.splice(S.ids.length-1,0,id);deal(id,1);   // ไพ่ฉ่าง + จั่วเพิ่ม 1 ใบ
+        const e=pk(hands[id]);q.pk=e.pok;if(e.pok){q.st='done';q.show=hands[id]}
+        pokNext();
       }
     }
   }else if(S.game=='holdem'&&S.turn==m.uid){
@@ -264,7 +270,7 @@ function render(){
     const mb=S.minBet||10;if(ph=='bet')delete H.burn;
     if(ph=='bet'){
       if(isHost){
-        h+=`<button onclick="send('deal')">แจกไพ่</button><button class="g" onclick="cfg('bpos','ฉ่างไพ่ทิ้งตำแหน่งที่เท่าไหร่ของสำรับ? (1=บนสุด, 52=ล่างสุด, 0=ไม่ฉ่าง)')">ฉ่างไพ่: ${S.bpos||'ไม่ฉ่าง'}</button><button class="g" onclick="cfg('sell','ราคาขายให้ผู้เล่นดูไพ่ที่ฉ่าง (0=ไม่ขาย)')">ขายดูไพ่ฉ่าง: ${S.sell||'ไม่ขาย'}</button>`;
+        h+=`<button onclick="send('deal')">แจกไพ่</button><button class="g" onclick="cfg('bpos','ฉ่างไพ่ทิ้งตำแหน่งที่เท่าไหร่ของสำรับ? (1=บนสุด, 52=ล่างสุด, 0=ไม่ฉ่าง)')">ฉ่างไพ่: ${S.bpos||'ไม่ฉ่าง'}</button><button class="g" onclick="cfg('sell','ราคาขายไพ่ที่ฉ่างให้ผู้เล่นไปเล่นเป็นขาใหม่ (ราคานี้คือเดิมพันของขานั้น, 0=ไม่ขาย)')">ขายไพ่ฉ่างเป็นขาใหม่: ${S.sell||'ไม่ขาย'}</button>`;
         Object.keys(S.req||{}).forEach(k=>{if(P[k])h+=`<div>${P[k].name} ขอปรับเป็น ${S.req[k]} <button onclick="send('ok',{k:'${k}'})">อนุมัติ</button><button class="g" onclick="send('no',{k:'${k}'})">ปฏิเสธ</button></div>`});
       }else h+=[1,5,10].map(x=>`<button onclick="send('bet',{k:'${me.id}',amt:${mb*x}})">${mb*x}</button>`).join('')+`<button onclick="send('leg',{amt:+prompt('เดิมพันขาใหม่กี่ชิป? (ขั้นต่ำ ${mb})')||0})">+ เพิ่มขา</button>`;
     }
@@ -273,9 +279,8 @@ function render(){
       if(t&&own(t)==me.id)h+=`<div>ถึงตา ${P[t].name}</div><button onclick="send('draw',{k:'${t}'})">จั่วใบที่ 3</button><button class="g" onclick="send('stay',{k:'${t}'})">พอ</button>`;
       else if(t)h+=`<span class="s">รอ ${P[t].name} ตัดสินใจ… </span>`;
       if(isHost)h+=`<button class="g" onclick="send('fight2')">สู้ 2 ใบกับคนที่จั่ว 3</button><button onclick="send('reveal')">เปิดไพ่เลย</button>`;
-      if(S.sell&&S.bn&&!isHost)h+=`<button class="g" onclick="send('peek')">ซื้อดูไพ่ฉ่าง (${S.sell})</button>`;
+      if(S.sell&&S.bn&&!isHost)h+=`<button class="g" onclick="send('peek')">ซื้อไพ่ฉ่างเล่นเป็นขาใหม่ (เดิมพัน ${S.sell})</button>`;
     }
-    if(H.burn)h+=` ไพ่ที่ฉ่าง: ${H.burn.map(cd).join('')}`;
   }
   if(S.game=='holdem'&&S.turn==me.id&&my){
     const need=Math.max(0,S.cur-my.cb),cl=Math.min(need,my.chips);
