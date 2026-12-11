@@ -17,7 +17,6 @@ window.onerror=(m)=>alert('Error: '+m);
 // ====== ใส่ค่าจาก Supabase: Project Settings > API ======
 const SUPABASE_URL='https://burmjtelaxekasnaxgzf.supabase.co';
 const SUPABASE_KEY='sb_publishable_Kv2JdckWy2D7DFif-TwvPQ_QyUqlQLb';
-
 // =========================================================
 const sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
 const me={id:sessionStorage.pid||(sessionStorage.pid=Math.random().toString(36).slice(2,8)),name:''};
@@ -92,16 +91,18 @@ function start(g){
 function pk(h){
   const r=h.map(c=>c%13),s=h.map(c=>c/13|0),n=h.length;
   const pts=h.reduce((a,c)=>a+(c%13<8?c%13+2:c%13==12?1:0),0)%10;
-  const fl=s.every(x=>x==s[0]);let m=1;
+  const fl=s.every(x=>x==s[0]);let m=1,sp=0;
   if(n==2&&(fl||r[0]==r[1]))m=2;
   if(n==3){
     const so=[...r].sort((a,b)=>a-b),trip=r.every(x=>x==r[0]);
     const str=(new Set(so).size==3&&so[2]-so[0]==2)||so.join()=='0,1,12';
     const face=r.every(x=>x>=9&&x<=11);
-    m=trip?5:(str&&fl)?5:fl?3:str?3:face?3:1;
+    m=trip?5:face?3:(str&&fl)?5:fl?3:str?3:1;
+    const hi=so.join()=='0,1,12'?1:so[2];   // ลำดับ: ตอง > เรียงสี > เรียง > สามเหลือง > แต้มปกติ
+    sp=trip?700+r[0]:face?400:(str&&fl)?600+hi:str?500+hi:0;   // JQK นับเป็นสามเหลือง ไม่ใช่เรียง
   }
   const pok=n==2&&pts>=8;
-  return{pts,m,pok,rank:pok?100+pts:pts};
+  return{pts,m,pok,sp,rank:pok?1000+pts:sp||pts,nm:pok?'ป๊อก '+pts:sp>=700?'ตอง':sp>=600?'เรียงสี':sp>=500?'เรียง':sp>=400?'สามเหลือง':pts+' แต้ม'};
 }
 function pokDeal(){
   const ks=Object.keys(S.players);
@@ -127,7 +128,7 @@ function settle(k){
   const B=pk(hands[S.bank]),p=S.players[k],e=pk(hands[k]),o=S.players[own(k)],b=S.players[S.bank];let d=0;
   if(e.rank>B.rank)d=p.bet*e.m;else if(e.rank<B.rank)d=-p.bet*B.m;
   o.chips+=d;b.chips-=d;p.show=hands[k];p.set=true;
-  p.res=`${e.pts} แต้ม${e.pok?' ป๊อก':''}${e.m>1?' x'+e.m:''} → ${d>0?'ชนะ +'+d:d<0?'แพ้ '+d:'เสมอ'}`;
+  p.res=`${e.nm}${e.m>1?' x'+e.m:''} → ${d>0?'ชนะ +'+d:d<0?'แพ้ '+d:'เสมอ'}`;
 }
 function fight2(){ // เจ้ามือสู้ด้วยไพ่ 2 ใบ กับคนที่จั่วครบ 3 ใบแล้ว
   S.ids.forEach(k=>{if(k!=S.bank&&!S.players[k].set&&hands[k].length==3&&S.players[k].st=='done')settle(k)});
@@ -136,7 +137,7 @@ function fight2(){ // เจ้ามือสู้ด้วยไพ่ 2 ใ�
 function pokReveal(){
   const B=pk(hands[S.bank]),bp=S.players[S.bank];
   S.ids.forEach(k=>{if(k!=S.bank&&!S.players[k].set)settle(k)});
-  bp.show=hands[S.bank];bp.res=`เจ้ามือ ${B.pts} แต้ม${B.pok?' ป๊อก':''}${B.m>1?' x'+B.m:''}`;
+  bp.show=hands[S.bank];bp.res=`เจ้ามือ ${B.nm}${B.m>1?' x'+B.m:''}`;
   S.phase='end';S.turn=null;
 }
 // ---------- โป๊กเกอร์ (Texas Hold'em แบบเดิมพันคงที่) ----------
