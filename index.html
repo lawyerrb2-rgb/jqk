@@ -53,7 +53,7 @@ async function join0(host){
 }
 function sync(){
   const st=ch.presenceState();
-  for(const k in st){if(!S.players[k])S.players[k]={name:st[k][0].name,chips:S.cm?0:1000};S.players[k].on=true}
+  for(const k in st){if(!S.players[k])S.players[k]={name:st[k][0].name,chips:S.cm?0:(S.init||1000)};S.players[k].on=true}
   for(const k in S.players){const q=S.players[k];q.on=!!st[q.o||k]}
   pub();
 }
@@ -72,7 +72,7 @@ async function takeover(){
 function deal(k,n){hands[k]=(hands[k]||[]).concat(deck.splice(0,n));S.players[k].n=hands[k].length;priv(k,hands[k])}
 function start(g){
   deck=[...Array(52).keys()].sort(()=>Math.random()-.5);hands={};burned=null;
-  S.game=g;S.board=[];S.pot=0;S.bank=S.host;S.cur=0;S.turn=null;S.req=S.req||{};S.minBet=S.minBet||10;
+  S.game=g;S.board=[];S.pot=0;S.bank=S.host;S.cur=0;S.turn=null;S.req=S.req||{};S.minBet=S.minBet||10;S.bb=S.bb||20;
   Object.keys(S.players).forEach(k=>{if(S.players[k].tmp)delete S.players[k]});
   let ids=Object.keys(S.players).filter(k=>S.players[k].on);
   if(g=='holdem'){
@@ -85,7 +85,15 @@ function start(g){
   ids.forEach(k=>Object.assign(S.players[k],{in:true,n:0,show:null,res:'',st:'',pk:false,cb:0,tc:0,ai:false,set:false}));
   ids.forEach(k=>priv(k,[]));
   if(g=='pok')S.phase='bet';
-  else{S.phase='pre';ids.forEach(k=>{bet(k,10);deal(k,2)});newRound()}
+  else{
+    // บลายด์: ดีลเลอร์อยู่ท้ายลิสต์ → SB = คนถัดจากดีลเลอร์, BB = คนถัดไป
+    // heads-up (2 คน): ดีลเลอร์เป็น SB และเป็นคนแรกที่ตัดสินใจก่อนแฟลป
+    S.phase='pre';const n=ids.length;
+    S.sbid=ids[n==2?1:0];S.bbid=ids[n==2?0:1];
+    ids.forEach(k=>deal(k,2));
+    bet(S.sbid,Math.floor(S.bb/2));bet(S.bbid,S.bb);S.cur=S.bb;S.lr=S.bb;
+    nextTurn((n==2?1:2)-1);if(!S.turn)advance();
+  }
 }
 // ---------- ป๊อกเด้ง ----------
 function pk(h){
@@ -153,14 +161,14 @@ function e5(h){
 const cmp=(a,b)=>{for(let i=0;i<6;i++){const d=(a[i]||0)-(b[i]||0);if(d)return d}return 0};
 function best(h){let b=null;for(let i=0;i<h.length;i++)for(let j=i+1;j<h.length;j++){const e=e5(h.filter((_,q)=>q!=i&&q!=j));if(!b||cmp(e,b)>0)b=e}return b}
 function bet(k,a){const p=S.players[k];a=Math.max(0,Math.min(a,p.chips));p.chips-=a;p.cb+=a;p.tc+=a;S.pot+=a;p.ai=p.chips<=0}
-function put(k,to){const p=S.players[k];bet(k,to-p.cb);p.st='a';if(p.cb>S.cur)S.cur=p.cb}
+function put(k,to){const p=S.players[k],old=S.cur;bet(k,to-p.cb);p.st='a';if(p.cb>old){S.cur=p.cb;if(p.cb-old>=S.lr)S.lr=p.cb-old}}  // เรสขั้นต่ำ = ขนาดเรสครั้งล่าสุด
 function nextTurn(from){
   const n=S.ids.length;S.turn=null;
   for(let i=1;i<=n;i++){const k=S.ids[(from+i)%n],p=S.players[k];
     if(p.in&&!p.ai&&(!p.st||p.cb<S.cur)){S.turn=k;return}}
 }
 function newRound(){
-  S.cur=0;S.ids.forEach(k=>{S.players[k].cb=0;S.players[k].st=''});
+  S.cur=0;S.lr=S.bb||20;S.ids.forEach(k=>{S.players[k].cb=0;S.players[k].st=''});
   if(S.ids.filter(k=>S.players[k].in&&!S.players[k].ai).length<2){S.turn=null;advance();return}
   nextTurn(-1);
 }
@@ -195,7 +203,7 @@ function act(m){
   if(m.t=='hello'){for(const k in hands)if(own(k)==m.uid)priv(k,hands[k]);return}
   if(!S.req)S.req={};
   if(HO&&m.t=='start')return start(m.g);
-  if(HO&&m.t=='cfg'&&['minBet','bpos','sell','cm'].includes(m.key)){S[m.key]=m.v;return}
+  if(HO&&m.t=='cfg'&&['minBet','bpos','sell','cm','bb','init'].includes(m.key)){S[m.key]=m.v;return}
   if(HO&&m.t=='buy'&&S.players[m.to]){const q=S.players[m.to];q.chips+=m.amt;q.bought=(q.bought||0)+m.amt;return}
   if(S.game=='pok'){
     if(m.t=='bet'&&S.phase=='bet'&&m.uid!=S.bank&&own(m.k)==m.uid){
@@ -231,7 +239,7 @@ function act(m){
   }else if(S.game=='holdem'&&S.turn==m.uid){
     if(m.t=='fold')p.in=false;
     else if(m.t=='call')put(m.uid,S.cur);
-    else if(m.t=='raise')put(m.uid,Math.max(+m.to||0,S.cur+20));
+    else if(m.t=='raise')put(m.uid,Math.max(+m.to||0,S.cur+S.lr));
     else if(m.t=='allin')put(m.uid,p.cb+p.chips);
     else return;
     after(m.uid);
@@ -257,7 +265,7 @@ function render(){
   for(const k in P){
     const p=P[k],inr=S.ids&&S.ids.includes(k);
     h+=`<div class="${k==me.id?'me':''}" style="padding:6px;border-radius:8px">
-    <b>${p.name}${k==S.host?' 👑':''}${k==S.bank&&S.game=='pok'?' 🏦':''}${k==S.dealer&&S.game=='holdem'?' 🔘':''}</b> ${p.o?'':'💰'+p.chips+(p.bought?' (แลกรวม '+p.bought+')':'')}${p.o||p.chips>0||S.game!='holdem'?'':' <span class="s">เงินหมด</span>'} ${isHost&&!p.o&&['lobby','bet','end'].includes(ph)?`<button class="g" onclick="buy('${k}')">แลกชิป</button>`:''}${(k==me.id||p.o==me.id)&&ph=='bet'&&S.game=='pok'&&k!=S.bank?`<button class="g" onclick="adj('${k}')">ปรับเดิมพัน</button>`:''} ${p.on?'':'<span class="s">(ออฟไลน์)</span>'}
+    <b>${p.name}${k==S.host?' 👑':''}${k==S.bank&&S.game=='pok'?' 🏦':''}${k==S.dealer&&S.game=='holdem'?' 🔘':''}${S.game=='holdem'&&k==S.sbid?' <b>SB</b>':''}${S.game=='holdem'&&k==S.bbid?' <b>BB</b>':''}</b> ${p.o?'':'💰'+p.chips+(p.bought?' (แลกรวม '+p.bought+')':'')}${p.o||p.chips>0||S.game!='holdem'?'':' <span class="s">เงินหมด</span>'} ${isHost&&!p.o&&['lobby','bet','end'].includes(ph)?`<button class="g" onclick="buy('${k}')">แลกชิป</button>`:''}${(k==me.id||p.o==me.id)&&ph=='bet'&&S.game=='pok'&&k!=S.bank?`<button class="g" onclick="adj('${k}')">ปรับเดิมพัน</button>`:''} ${p.on?'':'<span class="s">(ออฟไลน์)</span>'}
     ${S.game=='pok'&&k!=S.bank&&p.bet?` เดิมพัน ${p.bet}${S.req&&S.req[k]!=null?` (ขอเป็น ${S.req[k]})`:''}${p.lock?' 🔒':''}`:''}
     ${S.game=='holdem'&&inr?(!p.in?' <span class="s">หมอบ</span>':(p.ai?' 🔥ออลอิน':'')+(S.turn==k?' ⏳':'')+(p.cb?` ลง ${p.cb}`:'')):''}
     ${inr&&p.st&&ph!='end'&&p.st!='bet'?'<span class="s"> ✓</span>':''}<br>
@@ -266,7 +274,7 @@ function render(){
   }
   h+='</div><div class="box">';
   if(isHost&&(ph=='lobby'||ph=='end'))h+=`<button onclick="send('start',{g:'pok'})">เริ่มป๊อกเด้ง</button><button onclick="send('start',{g:'holdem'})">เริ่มโป๊กเกอร์</button>`;
-  if(isHost&&['lobby','bet','end'].includes(ph))h+=`<div><button class="g" onclick="cfg('minBet','เดิมพันขั้นต่ำต่อขา (ป๊อกเด้ง)')">ขั้นต่ำ ${S.minBet||10}</button><button class="g" onclick="send('cfg',{key:'cm',v:${S.cm?0:1}})">โหมดแลกชิป: ${S.cm?'เปิด (เริ่ม 0 ชิป)':'ปิด (เริ่ม 1000)'}</button></div>`;
+  if(isHost&&['lobby','bet','end'].includes(ph))h+=`<div><button class="g" onclick="cfg('minBet','เดิมพันขั้นต่ำต่อขา (ป๊อกเด้ง)')">ขั้นต่ำ ${S.minBet||10}</button><button class="g" onclick="cfg('bb','บิ๊กบลายด์ (สโมลบลายด์ = ครึ่งหนึ่ง)')">บลายด์ ${Math.floor((S.bb||20)/2)}/${S.bb||20}</button><button class="g" onclick="cfg('init','ชิปเริ่มต้นของผู้เล่นใหม่ (เมื่อไม่ได้เปิดโหมดแลกชิป)')">ชิปเริ่ม ${S.init||1000}</button><button class="g" onclick="send('cfg',{key:'cm',v:${S.cm?0:1}})">โหมดแลกชิป: ${S.cm?'เปิด (เริ่ม 0 ชิป)':'ปิด (เริ่ม 1000)'}</button></div>`;
   if(S.game=='pok'){
     const mb=S.minBet||10;if(ph=='bet')delete H.burn;
     if(ph=='bet'){
@@ -286,7 +294,7 @@ function render(){
   if(S.game=='holdem'&&S.turn==me.id&&my){
     const need=Math.max(0,S.cur-my.cb),cl=Math.min(need,my.chips);
     h+=`<div>ถึงตาคุณ · เดิมพันสูงสุดตอนนี้ ${S.cur}</div><button class="g" onclick="send('fold')">หมอบ</button><button onclick="send('call')">${need?'ตาม '+cl:'เช็ค'}</button>`;
-    [20,50,100].forEach(x=>{if(S.cur+x-my.cb<my.chips)h+=`<button onclick="send('raise',{to:${S.cur+x}})">เรสเป็น ${S.cur+x}</button>`});
+    [1,2,4].forEach(x=>{const to=S.cur+S.lr*x;if(to-my.cb<my.chips)h+=`<button onclick="send('raise',{to:${to}})">${x==1?(S.cur?'เรสขั้นต่ำ ':'เดิมพัน ')+to:'เรสเป็น '+to}</button>`});
     if(my.chips>need)h+=`<button style="background:#e5484d;color:#fff" onclick="send('allin')">ออลอิน ${my.chips}</button>`;
   }else if(S.game=='holdem'&&S.turn&&ph!='end')h+=`<span class="s">รอ ${P[S.turn].name} ตัดสินใจ…</span>`;
   h+='</div>';A.innerHTML=h;
